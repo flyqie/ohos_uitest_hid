@@ -16,7 +16,7 @@ set(LWS_WITHOUT_TEST_SERVER ON CACHE BOOL "" FORCE)
 set(LWS_WITHOUT_TEST_CLIENT ON CACHE BOOL "" FORCE)
 set(LWS_WITHOUT_TEST_PING ON CACHE BOOL "" FORCE)
 set(LWS_WITH_BUNDLED_ZLIB_DEFAULT OFF CACHE BOOL "" FORCE)
-add_subdirectory(vendor/libwebsockets third_libwebsockets)
+add_subdirectory(vendor/libwebsockets)
 target_include_directories(agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/libwebsockets/include)
 
 set(BUILD_SHARED_LIBS_OLD ${BUILD_SHARED_LIBS})
@@ -27,7 +27,6 @@ set(BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS_OLD} CACHE BOOL "" FORCE)
 
 target_link_libraries(agent PRIVATE
         hilog_ndk.z
-        deviceinfo_ndk.z
         z
         native_display_manager
         websockets
