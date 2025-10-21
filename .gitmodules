@@ -1,0 +1,6 @@
+[submodule "vendor/yyjson"]
+	path = vendor/yyjson
+	url = https://github.com/ibireme/yyjson.git
+[submodule "vendor/libwebsockets"]
+	path = vendor/libwebsockets
+	url = https://github.com/warmcat/libwebsockets.git
