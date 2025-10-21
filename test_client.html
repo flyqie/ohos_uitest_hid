@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UiTest HID 测试页面</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft Yahei", sans-serif;
+      line-height: 1.4;
+    }
+    header {
+      padding: 12px 16px;
+      border-bottom: 1px solid #ddd;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    header input[type="text"], header input[type="number"] {
+      padding: 6px 8px;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      min-width: 120px;
+    }
+    header button {
+      padding: 6px 12px;
+      border: 1px solid #888;
+      border-radius: 6px;
+      background: #f3f3f3;
+      cursor: pointer;
+    }
+    header button:disabled {
+      opacity: .6;
+      cursor: not-allowed;
+    }
+    #container {
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-rows: auto 1fr auto;
+      height: calc(100dvh);
+    }
+    #stageWrap {
+      display: grid;
+      place-items: center;
+      padding: 12px;
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+      background: repeating-conic-gradient(#fafafa 0% 25%, #f6f6f6 0% 50%) 50% / 20px 20px;
+    }
+    canvas {
+      display: block;
+      background: white;
+      border: 2px solid #333;
+      border-radius: 8px;
+      touch-action: none; /* 重要：禁用浏览器默认手势，方便接收 pointer/touch */
+      max-width: 100%;
+      max-height: 100%;
+    }
+    #log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      padding: 8px 12px;
+      border-top: 1px solid #ddd;
+      max-height: 28dvh;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    .kv {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+      padding: 2px 6px;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      background: #fafafa;
+      margin-left: 6px;
+    }
+  </style>
+</head>
+<body>
+<div id="container">
+  <header>
+    <label>Host: <input id="host" type="text" placeholder="设备IP，例如 192.168.1.100" /></label>
+    <label>Port: <input id="port" type="number" value="9000" min="1" max="65535" /></label>
+    <label>Token: <input id="token" type="text" placeholder="可选: token" /></label>
+    <button id="btnConnect">连接</button>
+    <button id="btnDisconnect" disabled>断开</button>
+    <span class="kv">状态: <b id="status">未连接</b></span>
+    <span class="kv">设备分辨率: <span id="devSize">-</span></span>
+    <span class="kv">缩放比: <span id="scaleInfo">-</span></span>
+  </header>
+  <div id="stageWrap">
+    <canvas id="stage" width="0" height="0" hidden></canvas>
+  </div>
+  <div id="log"></div>
+</div>
+
+<script>
+  // ActionStage 枚举（保持与服务端 uitest.h 一致）
+  const ActionStage = {
+    NONE: 0,
+    DOWN: 1,
+    MOVE: 2,
+    UP: 3,
+    AXIS_UP: 4,
+    AXIS_DOWN: 5,
+    AXIS_STOP: 6,
+  };
+
+  // UI 元素引用
+  const el = {
+    host: document.getElementById('host'),
+    port: document.getElementById('port'),
+    btnConnect: document.getElementById('btnConnect'),
+    btnDisconnect: document.getElementById('btnDisconnect'),
+    status: document.getElementById('status'),
+    devSize: document.getElementById('devSize'),
+    scaleInfo: document.getElementById('scaleInfo'),
+    log: document.getElementById('log'),
+    wrap: document.getElementById('stageWrap'),
+    canvas: document.getElementById('stage'),
+    token: document.getElementById('token'),
+  };
+
+  // 运行时状态
+  let ws = null;
+  let deviceWidth = 0;
+  let deviceHeight = 0;
+  let scale = 1; // 设备坐标 -> 画布像素
+
+  // 初始化一些默认值
+  (function initDefaults(){
+    try {
+      // 若在同一主机打开，可方便地回填 hostname
+      const h = location.hostname;
+      if (h && h !== 'localhost' && h !== '127.0.0.1' && h !== '') {
+        el.host.value = h;
+      }
+    } catch {}
+  })();
+
+  function logLine(msg) {
+    const now = new Date().toLocaleTimeString();
+    el.log.textContent += `[${now}] ${msg}\n`;
+    el.log.scrollTop = el.log.scrollHeight;
+  }
+
+  function setUiState(connected) {
+    el.btnConnect.disabled = connected;
+    el.btnDisconnect.disabled = !connected;
+    el.status.textContent = connected ? '已连接' : '未连接';
+  }
+
+  function connect() {
+    const host = el.host.value.trim();
+    const port = Number(el.port.value) || 9000;
+    const token = el.token.value.trim();
+    if (!host) {
+      alert('请输入设备 IP');
+      return;
+    }
+
+    let url = `ws://${host}:${port}`;
+    if (token) {
+      url += `?token=${encodeURIComponent(token)}`;
+      logLine(`使用 token: ${token}`);
+    }
+    logLine(`连接: ${url} ...`);
+    try {
+      ws = new WebSocket(url, 'hid-protocol');
+    } catch (e) {
+      logLine('创建 WebSocket 失败: ' + e.message);
+      return;
+    }
+
+    ws.addEventListener('open', () => {
+      setUiState(true);
+      logLine('WebSocket 已打开');
+      // 连接成功后立即查询屏幕尺寸
+      sendJson({ cmd: 'screen_size' });
+    });
+
+    ws.addEventListener('error', () => {
+      logLine('WebSocket 错误');
+    });
+
+    ws.addEventListener('close', () => {
+      setUiState(false);
+      logLine('WebSocket 已关闭');
+    });
+
+    ws.addEventListener('message', (ev) => {
+      let data = ev.data;
+      try { data = JSON.parse(ev.data); } catch {}
+      handleMessage(data);
+    });
+  }
+
+  function disconnect() {
+    if (ws) {
+      try { ws.close(); } catch {}
+      ws = null;
+    }
+  }
+
+  function sendJson(obj) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const s = JSON.stringify(obj);
+    ws.send(s);
+  }
+
+  function handleMessage(msg) {
+    if (!msg || typeof msg !== 'object') {
+      logLine('收到消息（非 JSON 或空）');
+      return;
+    }
+    if (msg.cmd === 'screen_size') {
+      deviceWidth = Number(msg.width) || 0;
+      deviceHeight = Number(msg.height) || 0;
+      el.devSize.textContent = `${deviceWidth} × ${deviceHeight}`;
+      layoutCanvasToFit();
+      drawScene();
+      logLine(`设备屏幕: ${deviceWidth}x${deviceHeight}`);
+    } else {
+      logLine('收到消息: ' + JSON.stringify(msg));
+    }
+  }
+
+  function layoutCanvasToFit() {
+    const wrapRect = el.wrap.getBoundingClientRect();
+    if (!deviceWidth || !deviceHeight || wrapRect.width < 10 || wrapRect.height < 10) {
+      el.canvas.hidden = true;
+      return;
+    }
+    // 计算缩放，使设备画面完整显示在容器内
+    const scaleX = wrapRect.width / deviceWidth;
+    const scaleY = wrapRect.height / deviceHeight;
+    scale = Math.min(scaleX, scaleY);
+    const cw = Math.max(1, Math.floor(deviceWidth * scale));
+    const ch = Math.max(1, Math.floor(deviceHeight * scale));
+    // 设置画布实际像素尺寸（绘制用）
+    el.canvas.width = cw;
+    el.canvas.height = ch;
+    // 并让画布居中显示（CSS 已居中）
+    el.canvas.hidden = false;
+    el.scaleInfo.textContent = `${scale.toFixed(3)}x`;
+  }
+
+  function drawScene(pointer) {
+    const ctx = el.canvas.getContext('2d');
+    // 背景
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, el.canvas.width, el.canvas.height);
+    // 边框
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, el.canvas.width - 2, el.canvas.height - 2);
+    // 画一个 10% 网格方便对齐
+    ctx.strokeStyle = '#e5e5e5';
+    ctx.lineWidth = 1;
+    const stepX = Math.max(10, Math.round((deviceWidth * 0.1) * scale));
+    const stepY = Math.max(10, Math.round((deviceHeight * 0.1) * scale));
+    ctx.beginPath();
+    for (let x = stepX; x < el.canvas.width; x += stepX) {
+      ctx.moveTo(x + 0.5, 0);
+      ctx.lineTo(x + 0.5, el.canvas.height);
+    }
+    for (let y = stepY; y < el.canvas.height; y += stepY) {
+      ctx.moveTo(0, y + 0.5);
+      ctx.lineTo(el.canvas.width, y + 0.5);
+    }
+    ctx.stroke();
+
+    // 显示当前指针位置（若有）
+    if (pointer) {
+      const { cx, cy } = pointer; // 画布坐标
+      ctx.fillStyle = '#ff2d55';
+      ctx.strokeStyle = '#ff2d55';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx - 15, cy);
+      ctx.lineTo(cx + 15, cy);
+      ctx.moveTo(cx, cy - 15);
+      ctx.lineTo(cx, cy + 15);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function canvasToDevice(cx, cy) {
+    // CSS-to-device mapping based on displayed canvas size
+    const rect = el.canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(deviceWidth - 1, Math.round((cx / rect.width) * deviceWidth)));
+    const y = Math.max(0, Math.min(deviceHeight - 1, Math.round((cy / rect.height) * deviceHeight)));
+    return { x, y };
+  }
+
+  // 发送注入事件
+  function inject(stage, cx, cy) {
+    if (!deviceWidth || !deviceHeight) return null;
+    const { x, y } = canvasToDevice(cx, cy);
+    sendJson({ cmd: 'inject_ptr', stage, x, y });
+    // compute internal canvas coords for drawing pointer
+    const cxInt = Math.round(x * scale);
+    const cyInt = Math.round(y * scale);
+    return { cx: cxInt, cy: cyInt };
+  }
+
+  // 指针事件处理（同时支持鼠标和触摸）
+  let isDown = false;
+  let lastPointer = null;
+
+  function onPointerDown(e) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    isDown = true;
+    el.canvas.setPointerCapture(e.pointerId);
+    const rect = el.canvas.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    const ptr = inject(ActionStage.DOWN, cx, cy);
+    if (ptr) lastPointer = ptr;
+    drawScene(lastPointer);
+  }
+
+  function onPointerMove(e) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!isDown) return;
+    const rect = el.canvas.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    const ptr = inject(ActionStage.MOVE, cx, cy);
+    if (ptr) lastPointer = ptr;
+    drawScene(lastPointer);
+  }
+
+  function onPointerUp(e) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const rect = el.canvas.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    const ptr = inject(ActionStage.UP, cx, cy);
+    isDown = false;
+    if (ptr) lastPointer = ptr;
+    drawScene(lastPointer);
+    try { el.canvas.releasePointerCapture(e.pointerId); } catch {};
+  }
+
+  // 绑定事件
+  el.btnConnect.addEventListener('click', connect);
+  el.btnDisconnect.addEventListener('click', disconnect);
+
+  // 在窗口尺寸变化时自适应画布尺寸
+  window.addEventListener('resize', () => {
+    if (deviceWidth && deviceHeight) {
+      layoutCanvasToFit();
+      drawScene(lastPointer);
+    }
+  });
+
+  // Pointer 事件（兼容手机触摸）
+  el.canvas.addEventListener('pointerdown', onPointerDown);
+  el.canvas.addEventListener('pointermove', onPointerMove);
+  el.canvas.addEventListener('pointerup', onPointerUp);
+  el.canvas.addEventListener('pointercancel', onPointerUp);
+  el.canvas.addEventListener('pointerleave', (e) => {
+    if (isDown) onPointerUp(e);
+  });
+</script>
+</body>
+</html>
