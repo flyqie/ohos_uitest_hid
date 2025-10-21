@@ -168,12 +168,12 @@
 
     let url = `ws://${host}:${port}`;
     if (token) {
-      url += `?token=${encodeURIComponent(token)}`;
+      url += `/${encodeURIComponent(token)}`;
       logLine(`使用 token: ${token}`);
     }
     logLine(`连接: ${url} ...`);
     try {
-      ws = new WebSocket(url, 'hid-protocol');
+      ws = new WebSocket(url);
     } catch (e) {
       logLine('创建 WebSocket 失败: ' + e.message);
       return;

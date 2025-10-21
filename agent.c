@@ -2,6 +2,7 @@
 #include "uitest.h"
 #include "queue.h"
 #include <libwebsockets.h>
+#include <stdbool.h>
 
 struct UiTestPort g_UiTestPort;
 struct LowLevelFunctions g_LowLevelFunctions;
@@ -30,7 +31,7 @@ void AGENT_OHOS_LOG(LogLevel level, const char* fmt, ...) {
     OH_LOG_Print(LOG_APP, level, 0, "UiTestKit_Agent", "%{public}s", buffer);
 }
 
-static int processArguments(const int *argc, char *argv[]) {
+static bool processArguments(const int *argc, char *argv[]) {
     if (!argc) {
         return true;
     }
@@ -134,97 +135,44 @@ static void msg_handler(struct lws *wsi, struct per_session_data *psd, void *in_
     yyjson_doc_free(in_doc);
 }
 
-// Minimal URL decode for query component: decodes %XX and '+' -> ' '
-static void url_decode_inplace(char *s) {
-    char *src = s, *dst = s;
-    while (*src) {
-        if (*src == '%' && src[1] && src[2]) {
-            unsigned char hi = (unsigned char)src[1];
-            unsigned char lo = (unsigned char)src[2];
-            int v = 0;
-            if (hi >= '0' && hi <= '9') v = (hi - '0') << 4;
-            else if (hi >= 'A' && hi <= 'F') v = (hi - 'A' + 10) << 4;
-            else if (hi >= 'a' && hi <= 'f') v = (hi - 'a' + 10) << 4;
-            else { *dst++ = *src++; continue; }
-            if (lo >= '0' && lo <= '9') v |= (lo - '0');
-            else if (lo >= 'A' && lo <= 'F') v |= (lo - 'A' + 10);
-            else if (lo >= 'a' && lo <= 'f') v |= (lo - 'a' + 10);
-            else { *dst++ = *src++; continue; }
-            *dst++ = (char)v;
-            src += 3;
-        } else if (*src == '+') {
-            *dst++ = ' ';
-            src++;
-        } else {
-            *dst++ = *src++;
-        }
-    }
-    *dst = '\0';
-}
-
 static int callback_hid(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len) {
     struct per_session_data *psd = (struct per_session_data *)user;
 
     switch (reason) {
-        case LWS_CALLBACK_FILTER_HTTP_CONNECTION: {
-            AGENT_OHOS_LOG(LOG_DEBUG, "%s: LWS_CALLBACK_FILTER_HTTP_CONNECTION", __func__);
-            if (g_AgentConfig.token != NULL && strlen(g_AgentConfig.token) > 0) {
-                bool authed = false;
-
-                // 1) Try Authorization: Bearer <token>
-                if (lws_hdr_total_length(wsi, WSI_TOKEN_HTTP_AUTHORIZATION) > 0) {
-                    char auth[256] = {0};
-                    int n = lws_hdr_copy(wsi, auth, sizeof(auth), WSI_TOKEN_HTTP_AUTHORIZATION);
-                    if (n > 0 && strncmp(auth, "Bearer ", 7) == 0) {
-                        const char *token = auth + 7;
-                        if (strcmp(token, g_AgentConfig.token) == 0) {
-                            authed = true;
-                        }
-                    }
-                }
-
-                // 2) Fallback: check query string ?token=...
-                if (!authed) {
-                    char uri[512] = {0};
-                    if (lws_hdr_total_length(wsi, WSI_TOKEN_GET_URI) > 0) {
-                        int m = lws_hdr_copy(wsi, uri, sizeof(uri), WSI_TOKEN_GET_URI);
-                        if (m > 0) {
-                            const char *q = strchr(uri, '?');
-                            if (q) {
-                                q++;
-                                const char *p = q;
-                                while (p && *p) {
-                                    const char *amp = strchr(p, '&');
-                                    size_t seglen = amp ? (size_t)(amp - p) : strlen(p);
-                                    if (seglen >= 6 && strncmp(p, "token=", 6) == 0) {
-                                        const char *val = p + 6;
-                                        size_t vallen = seglen - 6;
-                                        char tbuf[256] = {0};
-                                        if (vallen >= sizeof(tbuf)) vallen = sizeof(tbuf) - 1;
-                                        memcpy(tbuf, val, vallen);
-                                        tbuf[vallen] = '\0';
-                                        url_decode_inplace(tbuf);
-                                        if (strcmp(tbuf, g_AgentConfig.token) == 0) {
-                                            authed = true;
-                                            break;
-                                        }
-                                    }
-                                    p = amp ? amp + 1 : NULL;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!authed) {
-                    lws_return_http_status(wsi, HTTP_STATUS_UNAUTHORIZED, NULL);
-                    return -1;
-                }
+        case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION: {
+            AGENT_OHOS_LOG(LOG_DEBUG, "%s: LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION", __func__);
+            if (g_AgentConfig.token == NULL || g_AgentConfig.token[0] == '\0') {
+                AGENT_OHOS_LOG(LOG_DEBUG, "AUTH: token not configured, authentication skipped");
+                break;
             }
-            return 0;
-        }
-        case LWS_CALLBACK_ESTABLISHED: {
-            AGENT_OHOS_LOG(LOG_DEBUG, "%s: LWS_CALLBACK_ESTABLISHED", __func__);
+
+            // Read request path (bounded) and compare exactly to "/<token>" without constructing large temp buffers
+            char uri[512] = {0};
+            if (lws_hdr_copy(wsi, uri, sizeof(uri), WSI_TOKEN_GET_URI) <= 0) {
+                lws_return_http_status(wsi, HTTP_STATUS_UNAUTHORIZED, "Unauthorized\n");
+                return -1;
+            }
+
+            size_t token_len = strlen(g_AgentConfig.token);
+            size_t uri_len = strlen(uri);
+            // Must start with '/', have at least "/<token>"
+            if (uri_len < (token_len + 1) || uri[0] != '/') {
+                lws_return_http_status(wsi, HTTP_STATUS_UNAUTHORIZED, "Unauthorized\n");
+                return -1;
+            }
+
+            // Token content must match exactly (no prefix-acceptance)
+            if (memcmp(uri + 1, g_AgentConfig.token, token_len) != 0) {
+                lws_return_http_status(wsi, HTTP_STATUS_UNAUTHORIZED, "Unauthorized\n");
+                return -1;
+            }
+
+            // Ensure token is not a prefix of a longer path segment. After token must be end, '/' or '?' (query)
+            char after = uri[1 + token_len];
+            if (after != '\0' && after != '/' && after != '?') {
+                lws_return_http_status(wsi, HTTP_STATUS_UNAUTHORIZED, "Unauthorized\n");
+                return -1;
+            }
             break;
         }
         case LWS_CALLBACK_RECEIVE: {
