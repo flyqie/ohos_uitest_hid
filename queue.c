@@ -1,8 +1,4 @@
 #include "queue.h"
-#include <stdlib.h>
-
-#include "queue.h"
-#include <stdlib.h>
 
 Queue *queue_create(void) {
     Queue *q = (Queue *)malloc(sizeof(Queue));

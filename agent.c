@@ -1,8 +1,6 @@
 #include "agent.h"
 #include "uitest.h"
 #include "queue.h"
-#include <libwebsockets.h>
-#include <stdbool.h>
 
 struct UiTestPort g_UiTestPort;
 struct LowLevelFunctions g_LowLevelFunctions;

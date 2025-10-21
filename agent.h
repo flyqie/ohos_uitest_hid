@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 #include <hilog/log.h>
 #include "vendor/ohos/extension_c_api.h"
 #include <libwebsockets.h>
